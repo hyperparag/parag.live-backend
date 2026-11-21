@@ -6,6 +6,7 @@ const {
   Responsive,
   Rainbow,
   Transactions,
+  Verification,
 } = require("../models");
 const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
 const {
@@ -29,7 +30,19 @@ const {
 const moment = require("moment/moment");
 const { reviewAd, contentHash, describeReasons } = require("../utils/moderation");
 const { sanitizeHtml, hasUnsafeHtml } = require("../utils/sanitizeHtml");
-const { PREMIUM_COST, MULTI_CITY_RATE } = require("../config/pricing");
+const { PREMIUM_COST, OTHER_CITY_RATE } = require("../config/pricing");
+const { CATEGORIES, isValidCategory } = require("../utils/categories");
+const { deleteProductImages } = require("../utils/productImages");
+
+const STAFF_ROLES = ["admin", "superAdmin"];
+
+// Posting needs a verified government ID (national ID or driving licence).
+// Set REQUIRE_ID_VERIFICATION=false in the environment to switch it off.
+const idVerificationRequired = () =>
+  String(process.env.REQUIRE_ID_VERIFICATION).toLowerCase() !== "false";
+
+const normalizeCity = (value) =>
+  typeof value === "string" ? value.trim().toLowerCase() : "";
 
 /**
  * Scheduled posts: an ad with a future publishAt stays hidden from every public
@@ -49,11 +62,13 @@ exports.publishedGate = publishedGate;
  * Credits owed for an ad, derived from the stored ad rather than from the
  * client. Used by both posting and reposting so the two can never disagree.
  */
-const feeForAd = (ad = {}) => {
+const feeForAd = (ad = {}, homeCity) => {
   const boost = PREMIUM_COST[ad.premiumDay] ?? 0;
-  const cityCount = Array.isArray(ad.cities) ? ad.cities.length : 0;
-  const multiCity = cityCount > 1 ? cityCount * MULTI_CITY_RATE : 0;
-  return Math.round((boost + multiCity) * 100) / 100;
+  const cities = Array.isArray(ad.cities) ? ad.cities : [];
+  // Posting in the poster's own city is free. Every other city costs credits.
+  const home = normalizeCity(homeCity);
+  const otherCities = cities.filter((c) => normalizeCity(c) !== home).length;
+  return Math.round((boost + otherCities * OTHER_CITY_RATE) * 100) / 100;
 };
 exports.feeForAd = feeForAd;
 
@@ -497,10 +512,59 @@ exports.addProductService = async ({ body, authUserId }) => {
     }
     data.posterId = posterId;
 
+    // One of the four site categories. The listing API filters on
+    // subCategory, so both fields carry the same value.
+    const chosenCategory = data.subCategory || data.category;
+    if (!isValidCategory(chosenCategory)) {
+      response.code = 422;
+      response.status = "failed";
+      response.message = `Choose a category: ${CATEGORIES.join(", ")}`;
+      return response;
+    }
+    data.category = chosenCategory;
+    data.subCategory = chosenCategory;
+
+    if (!Array.isArray(data.cities) || data.cities.length === 0) {
+      response.code = 422;
+      response.status = "failed";
+      response.message = "Choose at least one city";
+      return response;
+    }
+
+    const poster = await User.findById(posterId)
+      .select("role address.city")
+      .lean()
+      .exec();
+    if (!poster) {
+      response.code = 401;
+      response.status = "failed";
+      response.message = "Account not found";
+      return response;
+    }
+
+    // Identity check: a verified ID is needed before any ad goes up.
+    if (idVerificationRequired() && !STAFF_ROLES.includes(poster.role)) {
+      const verified = await Verification.exists({
+        userId: posterId,
+        status: "verified",
+        isDelete: { $ne: true },
+      });
+      if (!verified) {
+        response.code = 403;
+        response.status = "failed";
+        response.message =
+          "Verify your ID (national ID or driving licence) before posting. Go to /verify.";
+        return response;
+      }
+    }
+
     const premiumDay = Number(data.premiumDay) || 0;
     data.premiumDay = premiumDay;
 
-    const fee = feeForAd({ premiumDay, cities: data.cities });
+    const fee = feeForAd(
+      { premiumDay, cities: data.cities },
+      poster.address && poster.address.city,
+    );
     const { ok } = await chargeUser(posterId, fee);
     if (!ok) {
       response.code = 402;
@@ -614,8 +678,17 @@ exports.updateProductService = async ({
     product.age = age ? age : product.age;
     // Optional, so an empty string is allowed: it clears the location.
     if (location !== undefined) product.location = String(location).slice(0, 100);
-    product.category = category ? category : product.category;
-    product.subCategory = subCategory ? subCategory : product.subCategory;
+    if (category || subCategory) {
+      const chosen = subCategory || category;
+      if (!isValidCategory(chosen)) {
+        response.code = 422;
+        response.status = "failed";
+        response.message = `Choose a category: ${CATEGORIES.join(", ")}`;
+        return response;
+      }
+      product.category = chosen;
+      product.subCategory = chosen;
+    }
     product.description = description ? description : product.description;
     product.city = city ? city : product.city;
     product.cities = cities ? cities : product.cities;
@@ -760,30 +833,23 @@ exports.updateApproveMany = async (req, res) => {
 };
 
 exports.deleteMany = async (req, res) => {
-  const ids = req.body;
+  const ids = Array.isArray(req.body) ? req.body : [];
 
   try {
-    await Product.deleteMany(
-      {
-        _id: {
-          $in: ids,
-        },
-      },
-      function (err, result) {
-        if (err) {
-          res.json(err);
-        } else {
-          res.json(result);
-        }
-      },
-    );
+    // Delete the stored photos first, then the rows. Before, the rows went and
+    // the photos stayed in storage, and the handler answered twice.
+    const products = await Product.find({ _id: { $in: ids } }).lean().exec();
+    for (const product of products) {
+      await deleteProductImages(product);
+    }
+    await Product.deleteMany({ _id: { $in: ids } });
 
     res
       .status(200)
       .json({ status: "success", message: "Deleted successfully" });
   } catch (e) {
     console.log(e);
-    // res.status(500).json({ message: "Something went wrong in /edit-order" });
+    res.status(500).json({ status: "failed", message: "Error. Try again" });
   }
 };
 
@@ -815,6 +881,8 @@ exports.deleteProductService = async ({ id, authUserId, isAdmin }) => {
       return response;
     }
 
+    // Remove the stored photos too, or they stay in storage forever.
+    await deleteProductImages(product);
     await product.remove();
 
     return response;
@@ -1076,6 +1144,9 @@ exports.getAllPosts = async ({ page, category, state, cat }) => {
           imgOne: 1,
           altTexts: 1,
           boosted: 1,
+          // Shown on the ad card so the poster's location is visible.
+          location: 1,
+          cities: 1,
         },
       },
     ]);
@@ -1550,7 +1621,11 @@ exports.repostProductService = async ({ id, authUserId }) => {
       return response;
     }
 
-    const fee = feeForAd(product);
+    const poster = await User.findById(authUserId)
+      .select("address.city")
+      .lean()
+      .exec();
+    const fee = feeForAd(product, poster && poster.address && poster.address.city);
     const { ok, user } = await chargeUser(authUserId, fee);
     if (!ok) {
       response.code = 402;
@@ -1674,8 +1749,11 @@ exports.getRepostQuoteService = async ({ id, authUserId }) => {
       return response;
     }
 
-    const fee = feeForAd(product);
-    const user = await User.findById(authUserId).select("credit").lean().exec();
+    const user = await User.findById(authUserId)
+      .select("credit address.city")
+      .lean()
+      .exec();
+    const fee = feeForAd(product, user && user.address && user.address.city);
 
     response.data = {
       fee,

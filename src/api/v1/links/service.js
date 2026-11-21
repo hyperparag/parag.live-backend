@@ -37,7 +37,26 @@ exports.addLinks = async ({ body }) => {
   };
 
 
-  exports.updateLinks = async ({ id, shemale, meet, live, header }) => {
+  // Only http(s) URLs (or a site-relative path) may be saved, so a link can
+  // never be a javascript: URL.
+  const safeUrl = (value) =>
+    typeof value === "string" && /^(https?:\/\/|\/)/i.test(value.trim())
+      ? value.trim()
+      : undefined;
+
+  exports.updateLinks = async ({
+    id,
+    shemale,
+    meet,
+    live,
+    header,
+    label1,
+    url1,
+    label2,
+    url2,
+    label3,
+    url3,
+  }) => {
     const response = {
       code: 200,
       status: "success",
@@ -60,6 +79,12 @@ exports.addLinks = async ({ body }) => {
       link.meet = meet ? meet : link.meet;
       link.live = live ? live : link.live;
       link.header = header ? header : link.header;
+      link.label1 = label1 ? String(label1).slice(0, 40) : link.label1;
+      link.label2 = label2 ? String(label2).slice(0, 40) : link.label2;
+      link.label3 = label3 ? String(label3).slice(0, 40) : link.label3;
+      link.url1 = safeUrl(url1) || link.url1;
+      link.url2 = safeUrl(url2) || link.url2;
+      link.url3 = safeUrl(url3) || link.url3;
 
       await link.save();
 

@@ -19,6 +19,7 @@ const transactionSchema = Schema(
         "ad-spend",
         "repost",
         "referral-bonus",
+        "referral-signup",
         "referral-convert",
         // Money the admin hands out: "earn-bonus" lands in the user's earnings
         // (convertible to credit), "admin-credit" is posting credit directly.

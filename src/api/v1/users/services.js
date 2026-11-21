@@ -50,8 +50,70 @@ const generateJwtToken = ({
   );
 };
 
+const GOOGLE_ISSUERS = ["accounts.google.com", "https://accounts.google.com"];
+
+/**
+ * Confirms that a Google ID token is genuine and was issued for this app.
+ * Google's tokeninfo endpoint checks the signature and expiry; we check the
+ * audience, issuer and that the email address is verified.
+ *
+ * Returns the token claims, or null if the token is not acceptable. Throws if
+ * the server is misconfigured, so a missing GOOGLE_CLIENT_ID can never turn
+ * into "accept everyone".
+ */
+const verifyGoogleIdToken = async (idToken) => {
+  const clientId = process.env.GOOGLE_CLIENT_ID;
+  if (!clientId) {
+    throw new Error("GOOGLE_CLIENT_ID is not set; refusing Google sign-in");
+  }
+  if (typeof idToken !== "string" || !idToken) return null;
+
+  const response = await fetch(
+    `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`,
+  );
+  if (!response.ok) return null;
+
+  const claims = await response.json();
+  if (claims.aud !== clientId) return null;
+  if (!GOOGLE_ISSUERS.includes(claims.iss)) return null;
+  if (String(claims.email_verified) !== "true") return null;
+  if (!claims.email) return null;
+  return claims;
+};
+
+/** The user id that owns a referral code, or null. */
+const referrerIdFor = async (code) => {
+  if (!code) return null;
+  const referrer = await User.findOne({
+    referralCode: String(code).trim().toUpperCase(),
+    isDelete: false,
+  })
+    .select("_id")
+    .lean()
+    .exec();
+  return referrer ? referrer._id : null;
+};
+
 exports.saveUser = async (req, res) => {
-  const { given_name, family_name, email, picture } = req.body;
+  // The email and name come from the verified Google token, never from the
+  // request body. Before this, anyone could POST an email (an admin's, say) and
+  // get back a valid login token for that account.
+  let claims;
+  try {
+    claims = await verifyGoogleIdToken(req.body && req.body.id_token);
+  } catch (error) {
+    console.error(error.message);
+    return res.status(500).json({ message: "Invalid" });
+  }
+  if (!claims) {
+    return res.status(401).json({ message: "Invalid Google credential" });
+  }
+  const {
+    given_name,
+    family_name,
+    email,
+    picture,
+  } = claims;
 
   try {
     const isExist = await User.findOne({ email: email });
@@ -64,7 +126,7 @@ exports.saveUser = async (req, res) => {
       }
       return res.status(201).json({
         message: "success",
-        isExist,
+        isExist: withoutPassword(isExist),
         token: generateJwtToken(isExist),
       });
     }
@@ -77,10 +139,15 @@ exports.saveUser = async (req, res) => {
       referralCode: await generateReferralCode(),
     };
 
+    // Remember who referred this new account (from a ?ref= link). The reward
+    // is paid later, when this account's ID is verified.
+    const referrerId = await referrerIdFor(req.body && req.body.ref);
+    if (referrerId) data.referredBy = referrerId;
+
     const createdUser = await User.create(data);
     return res.status(201).json({
       message: "success",
-      isExist: createdUser,
+      isExist: withoutPassword(createdUser),
       token: generateJwtToken(createdUser),
     });
   } catch (error) {
@@ -90,10 +157,21 @@ exports.saveUser = async (req, res) => {
 };
 
 exports.addUserService = async (req, res) => {
-  const { firstName, lastName, email, address, password, avater, month } =
+  const { firstName, lastName, email, address, password, avater, month, ref } =
     req.body;
   try {
-    const emails = email.toLowerCase();
+    if (
+      typeof email !== "string" ||
+      !/^\S+@\S+\.\S+$/.test(email) ||
+      typeof password !== "string" ||
+      password.length < 8
+    ) {
+      return res.status(422).json({
+        error: "Enter a valid email and a password of at least 8 characters",
+      });
+    }
+    const emails = email.trim().toLowerCase();
+    const referredBy = await referrerIdFor(ref);
 
     User.findOne({ email: emails }).exec(async (error, user) => {
       if (user)
@@ -102,7 +180,6 @@ exports.addUserService = async (req, res) => {
         });
 
       const hashedPassword = await bcrypt.hash(password, 10);
-      console.log(hashedPassword);
       const newUser = new User({
         firstName,
         lastName,
@@ -111,11 +188,14 @@ exports.addUserService = async (req, res) => {
         avater,
         password: hashedPassword,
         address,
+        referredBy: referredBy || undefined,
         referralCode: await generateReferralCode(),
       });
 
       await newUser.save();
-      return res.status(201).json({ message: "success", newUser });
+      return res
+        .status(201)
+        .json({ message: "success", newUser: withoutPassword(newUser) });
     });
   } catch (error) {
     res.status(500).json({ message: "Invalid" });
@@ -137,7 +217,11 @@ exports.signinUsers = async (req, res) => {
       });
     }
 
-    const isPasswordMatched = await bcrypt.compare(password, user.password);
+    // Accounts created with Google have no password to compare against.
+    const isPasswordMatched =
+      typeof password === "string" &&
+      Boolean(user.password) &&
+      (await bcrypt.compare(password, user.password));
 
     if (isPasswordMatched) {
       const token = generateJwtToken({
@@ -152,7 +236,7 @@ exports.signinUsers = async (req, res) => {
       res.status(200).json({
         message: "success",
         token,
-        user,
+        user: withoutPassword(user),
       });
     } else {
       return res.status(422).json({
@@ -167,7 +251,6 @@ exports.signinUsers = async (req, res) => {
       Success: false,
       code: 401,
       message: "Invalid Credential",
-      error: error,
     });
   }
 };
@@ -177,8 +260,9 @@ exports.getUsersService = async (req, res) => {
   const { q, page, size } = req.query;
 
   let query = { isDelete: false };
-  if (q !== "undefined" || q !== undefined || q) {
-    let regex = new RegExp(q, "i");
+  if (q && q !== "undefined") {
+    // Escape the search text so it cannot be used as a regular expression.
+    let regex = new RegExp(String(q).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
     query = {
       ...query,
       $or: [{ firstName: regex }, { email: regex }, { lastName: regex }],
@@ -190,16 +274,28 @@ exports.getUsersService = async (req, res) => {
   const limit = size ? parseInt(size) : 10;
   const skipCount = (pageNumber - 1) * limit;
 
-  const users = await User.find(query)
+  const found = await User.find(query)
     .select("-password")
     .sort({ _id: -1 })
     .skip(skipCount)
     .limit(limit);
+  const matched = await User.countDocuments(query);
+
+  // Newest first. Each user gets a fixed serial number (the oldest user is 1),
+  // so a person keeps the same number on every page and in every search.
+  const users = await Promise.all(
+    found.map(async (doc) => {
+      const serial = await User.countDocuments({
+        isDelete: false,
+        _id: { $lte: doc._id },
+      });
+      return { ...doc.toObject(), serial };
+    })
+  );
 
   const startIndex = skipCount + 1;
-  const endIndex = skipCount + users.length;
 
-  res.status(200).json({ users, totalDocuments, startIndex });
+  res.status(200).json({ users, totalDocuments, matched, startIndex });
 };
 
 // update Users
@@ -628,4 +724,99 @@ exports.increaseUserCredit = async (id, amount) => {
   user.credit = user.credit ? parseFloat(user.credit) + amount : amount;
 
   await user.save();
+};
+
+/**
+ * Password reset by email.
+ *
+ * forgotPassword: always answers 200, whether or not the address has an
+ * account, so nobody can use it to find out who is registered. It emails a link
+ * that holds a one-time token (only a hash of it is stored) valid for 1 hour.
+ * resetPassword: checks the token and sets the new password.
+ */
+const crypto = require("crypto");
+const sha256 = (value) => crypto.createHash("sha256").update(value).digest("hex");
+
+exports.forgotPassword = async (req, res) => {
+  const generic = {
+    message: "If that email has an account, we have sent a reset link.",
+  };
+  try {
+    const email =
+      typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    if (!/^\S+@\S+\.\S+$/.test(email)) return res.status(200).json(generic);
+
+    const user = await User.findOne({ email, isDelete: false });
+    if (!user) return res.status(200).json(generic);
+
+    // One request every 2 minutes per account, so this cannot be used to spam
+    // someone's inbox.
+    if (
+      user.resetRequestedAt &&
+      Date.now() - user.resetRequestedAt.getTime() < 2 * 60 * 1000
+    ) {
+      return res.status(200).json(generic);
+    }
+
+    const token = crypto.randomBytes(32).toString("hex");
+    user.resetTokenHash = sha256(token);
+    user.resetTokenExpires = new Date(Date.now() + 60 * 60 * 1000);
+    user.resetRequestedAt = new Date();
+    await user.save();
+
+    const site = process.env.SITE_URL || "https://parag.live";
+    const link = `${site}/reset-password?token=${token}&email=${encodeURIComponent(email)}`;
+    const { sendMail } = require("../utils/mailer");
+    await sendMail({
+      to: email,
+      subject: "Reset your Parag password",
+      text: `Someone asked to reset the password for this email on Parag.\n\nTo choose a new password, open this link within 1 hour:\n${link}\n\nIf this was not you, ignore this email. Your password has not changed.`,
+    });
+    return res.status(200).json(generic);
+  } catch (error) {
+    // Includes "email is not set up": the person still gets the generic answer.
+    console.error("[forgot-password]", error.message);
+    return res.status(200).json(generic);
+  }
+};
+
+exports.resetPassword = async (req, res) => {
+  try {
+    const { token, password } = req.body || {};
+    const email =
+      typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    if (typeof token !== "string" || !token || !email) {
+      return res.status(422).json({ message: "This reset link is not valid." });
+    }
+    if (typeof password !== "string" || password.length < 8) {
+      return res
+        .status(422)
+        .json({ message: "Use a password of at least 8 characters." });
+    }
+
+    const user = await User.findOne({ email, isDelete: false });
+    const ok =
+      user &&
+      user.resetTokenHash &&
+      user.resetTokenExpires &&
+      user.resetTokenExpires.getTime() > Date.now() &&
+      crypto.timingSafeEqual(
+        Buffer.from(user.resetTokenHash, "hex"),
+        Buffer.from(sha256(token), "hex")
+      );
+    if (!ok) {
+      return res
+        .status(422)
+        .json({ message: "This reset link is not valid or has expired." });
+    }
+
+    user.password = await bcrypt.hash(password, 10);
+    user.resetTokenHash = undefined;
+    user.resetTokenExpires = undefined;
+    await user.save();
+    return res.status(200).json({ message: "Your password has been changed." });
+  } catch (error) {
+    console.error("[reset-password]", error.message);
+    return res.status(500).json({ message: "Error. Try again" });
+  }
 };

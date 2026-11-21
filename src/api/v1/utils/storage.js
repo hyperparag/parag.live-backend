@@ -17,6 +17,7 @@ const {
   S3Client,
   PutObjectCommand,
   DeleteObjectCommand,
+  GetObjectCommand,
 } = require("@aws-sdk/client-s3");
 
 const KEY_PREFIX = "uploads/";
@@ -71,6 +72,19 @@ function safeName(originalName = "image") {
  * @returns {Promise<{url: string, fileId: string, size: number, name: string}>}
  */
 async function uploadImage({ buffer, fileName, mimeType }) {
+  // The free storage pool, when STORAGE_POOL is set. When every provider is
+  // full, the oldest ads are deleted to make room (FIFO).
+  const pool = require("./storagePool");
+  if (pool.isPoolConfigured()) {
+    const { evictOldest } = require("./fifoEviction");
+    return pool.uploadToPool({
+      buffer,
+      fileName,
+      mimeType,
+      evict: (bytesNeeded) => evictOldest(bytesNeeded),
+    });
+  }
+
   if (isR2Configured()) {
     const { client, cfg } = getR2();
     const name = safeName(fileName);
@@ -105,6 +119,64 @@ async function uploadImage({ buffer, fileName, mimeType }) {
   };
 }
 
+/**
+ * Private files (ID photos).
+ *
+ * Set R2_PRIVATE_BUCKET to the name of a second R2 bucket that has NO public
+ * access (no r2.dev URL, no custom domain). Files are stored there under an id
+ * like "private:private/<name>" and can only be read through a short-lived
+ * signed link that an admin asks for. Uses the same R2 credentials.
+ */
+const PRIVATE_PREFIX = "private:";
+
+function isPrivateConfigured() {
+  return Boolean(process.env.R2_PRIVATE_BUCKET && isR2Configured());
+}
+
+const isPrivateId = (id) => typeof id === "string" && id.startsWith(PRIVATE_PREFIX);
+
+async function uploadPrivate({ buffer, fileName, mimeType }) {
+  const { client } = getR2();
+  const name = safeName(fileName);
+  const key = `private/${Date.now()}-${crypto.randomBytes(8).toString("hex")}-${name}`;
+  await client.send(
+    new PutObjectCommand({
+      Bucket: process.env.R2_PRIVATE_BUCKET,
+      Key: key,
+      Body: buffer,
+      ContentType: mimeType || "application/octet-stream",
+      CacheControl: "private, no-store",
+    })
+  );
+  const fileId = `${PRIVATE_PREFIX}${key}`;
+  // There is no public URL; the id doubles as the stored reference.
+  return { url: fileId, fileId, size: buffer.length, name };
+}
+
+/** A link to read one private file, valid for `seconds` seconds. */
+async function signedPrivateUrl(fileId, seconds = 600) {
+  const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
+  const { client } = getR2();
+  return getSignedUrl(
+    client,
+    new GetObjectCommand({
+      Bucket: process.env.R2_PRIVATE_BUCKET,
+      Key: fileId.slice(PRIVATE_PREFIX.length),
+    }),
+    { expiresIn: seconds }
+  );
+}
+
+async function deletePrivate(fileId) {
+  const { client } = getR2();
+  await client.send(
+    new DeleteObjectCommand({
+      Bucket: process.env.R2_PRIVATE_BUCKET,
+      Key: fileId.slice(PRIVATE_PREFIX.length),
+    })
+  );
+}
+
 const isR2Key = (id) => typeof id === "string" && id.startsWith(KEY_PREFIX);
 
 /** True when this URL is an image we stored in R2. */
@@ -131,6 +203,11 @@ async function deleteR2Object(key) {
 }
 
 module.exports = {
+  isPrivateConfigured,
+  isPrivateId,
+  uploadPrivate,
+  signedPrivateUrl,
+  deletePrivate,
   KEY_PREFIX,
   isR2Configured,
   isR2Key,

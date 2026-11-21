@@ -1,5 +1,6 @@
 const { Verification } = require("../models");
 const { resolveFileId, deleteOne } = require("../utils/imagekitStore");
+const { payVerifiedSignupBonus } = require("../utils/referral");
 
 exports.addVerificationServices = async ({ userId, images, imageFileIds }) => {
   const response = {
@@ -121,6 +122,16 @@ exports.updateVerificationServices = async ({ id, status, note }) => {
     verification.reviewedAt = new Date();
 
     await verification.save();
+
+    // A referrer is rewarded when the person they referred is verified. A
+    // failure here must not undo the verification itself.
+    if (verification.status === "verified") {
+      try {
+        await payVerifiedSignupBonus({ userId: verification.userId });
+      } catch (rewardError) {
+        console.error("[referral] signup reward failed:", rewardError.message);
+      }
+    }
 
     response.data.verification = verification;
 

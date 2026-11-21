@@ -9,8 +9,20 @@ module.exports = {
   // premiumDay (hours) -> cost in credits. 7d / 14d / 30d.
   PREMIUM_COST: { 168: 7, 336: 10, 720: 15 },
 
-  // Charged per city on a multi-city ad.
-  MULTI_CITY_RATE: 0.05,
+  // Credits per city outside the poster's own (home) city. Posting in the home
+  // city is free.
+  OTHER_CITY_RATE: 0.05,
+
+  // Reward when someone you referred signs up and gets their ID verified. It
+  // depends on how many verified referrals you already have: small amounts, but
+  // never zero. Paid as referral earnings (convertible to posting credit).
+  REFERRAL_SIGNUP_TIERS: [
+    { upTo: 9, reward: 0.05 }, // referrals 1-10
+    { upTo: 49, reward: 0.1 }, // referrals 11-50
+    { upTo: Infinity, reward: 0.2 }, // referrals 51+
+  ],
+  // At most this many signup rewards per referrer per day (stops farming).
+  REFERRAL_SIGNUP_DAILY_CAP: 20,
 
   // Share of a referred user's purchase credited to the referrer.
   REFERRAL_SHARE: 0.5,

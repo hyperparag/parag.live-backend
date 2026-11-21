@@ -9,7 +9,11 @@
  * the referrer $50 worth.
  */
 const { User, Transactions } = require("../models");
-const { REFERRAL_SHARE } = require("../config/pricing");
+const {
+  REFERRAL_SHARE,
+  REFERRAL_SIGNUP_TIERS,
+  REFERRAL_SIGNUP_DAILY_CAP,
+} = require("../config/pricing");
 
 /**
  * Resolve a referral code to a user, rejecting the cases that would let someone
@@ -217,7 +221,66 @@ async function convertReferralEarnings({ userId, amount }) {
   };
 }
 
+/**
+ * Pay the referrer a small tiered reward once the person they referred has
+ * a verified ID. Paying on verification, not on sign-up, makes fake accounts
+ * cost real effort. Safe to call more than once for the same user: the unique
+ * eventId means it pays at most once.
+ */
+async function payVerifiedSignupBonus({ userId }) {
+  const user = await User.findById(userId).select("_id referredBy").lean().exec();
+  if (!user || !user.referredBy) return null;
+
+  const referrer = await User.findOne({ _id: user.referredBy, isDelete: false })
+    .select("_id referralCode")
+    .lean()
+    .exec();
+  if (!referrer || String(referrer._id) === String(user._id)) return null;
+
+  const eventId = `signup:${user._id}`;
+  const already = await Transactions.findOne({ eventId }).select("_id").lean().exec();
+  if (already) return null;
+
+  const startOfDay = new Date();
+  startOfDay.setHours(0, 0, 0, 0);
+  const paidToday = await Transactions.countDocuments({
+    userId: referrer._id,
+    kind: "referral-signup",
+    createdAt: { $gte: startOfDay },
+  });
+  if (paidToday >= REFERRAL_SIGNUP_DAILY_CAP) return null;
+
+  const paidBefore = await Transactions.countDocuments({
+    userId: referrer._id,
+    kind: "referral-signup",
+  });
+  const tier = REFERRAL_SIGNUP_TIERS.find((t) => paidBefore <= t.upTo);
+  const reward = tier ? tier.reward : 0;
+  if (reward <= 0) return null;
+
+  try {
+    await Transactions.create({
+      userId: referrer._id,
+      amount: reward,
+      exactAmount: reward,
+      isCompleted: "Done",
+      date: new Date().toDateString(),
+      invoice: `REFSIGNUP-${referrer.referralCode}-${Date.now()}`,
+      kind: "referral-signup",
+      reference: String(user._id),
+      eventId,
+      isDelete: false,
+    });
+  } catch (error) {
+    if (error && error.code === 11000) return null; // another request paid it
+    throw error;
+  }
+  await User.updateOne({ _id: referrer._id }, { $inc: { referralEarnings: reward } });
+  return { referrerId: String(referrer._id), reward };
+}
+
 module.exports = {
+  payVerifiedSignupBonus,
   convertReferralEarnings,
   resolveReferrer,
   validateReferralCode,

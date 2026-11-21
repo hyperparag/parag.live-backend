@@ -73,6 +73,15 @@ const BANNED_WORDS = [
   "bareback", "bbfs", "no condom", "raw only",
   // Fraud.
   "stolen card", "cc dump", "fullz", "cashapp flip", "money flip",
+  // Adult content and sexual services. The site no longer allows them, so
+  // these are held for an admin to review rather than published.
+  "escort", "escorts", "incall", "outcall", "bbbj", "gfe", "happy ending",
+  "erotic", "erotic massage", "sensual massage", "body rub", "bodyrub",
+  "hookup", "hook up", "sex", "sexy", "xxx", "nsfw", "porn", "nude", "nudes",
+  "naked", "blowjob", "blow job", "handjob", "hand job", "full service",
+  "fetish", "dominatrix", "sugar baby", "sugar daddy", "strip club",
+  // Common adult words in other languages.
+  "putas", "puta", "sexo", "sexe", "porno", "desnuda", "escorte",
 ];
 
 /**

@@ -1,5 +1,6 @@
 const { Product, Ads, Blogs } = require("../models");
 const { resolveFileId, deleteOne } = require("../utils/imagekitStore");
+const { ensureHeadroom } = require("../utils/fifoEviction");
 
 const router = require("express").Router();
 
@@ -11,7 +12,14 @@ const router = require("express").Router();
  */
 function authorizeCron(req, res) {
   const secret = process.env.CRON_SECRET;
-  if (!secret) return true;
+  // No secret means nobody can prove who they are. This job deletes ads when
+  // storage is full, so it must not run for anonymous callers. Set CRON_SECRET
+  // (Vercel sends it as "Authorization: Bearer <secret>" to cron jobs).
+  if (!secret) {
+    console.error("[cron] CRON_SECRET is not set; refusing to run");
+    res.status(503).send("CRON_SECRET is not configured");
+    return false;
+  }
 
   const header = req.headers.authorization || "";
   const provided = header.startsWith("Bearer ")
@@ -86,8 +94,12 @@ router.get("/", async (req, res) => {
     await Ads.deleteMany({ createdAt: { $lte: oneYearAgo } });
     await Blogs.deleteMany({ createdAt: { $lte: oneYearAgo } });
 
+    // If the free storage pool is nearly full, delete the oldest ads (FIFO).
+    const eviction = await ensureHeadroom();
+
     res.json({
       status: "success",
+      storageEviction: eviction,
       boostsExpired: expiring.modifiedCount ?? 0,
       boostsDecremented: decremented.modifiedCount ?? 0,
       premiumFlagsCleared: unflagged.modifiedCount ?? 0,

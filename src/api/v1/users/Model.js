@@ -19,6 +19,15 @@ const userSchema = Schema(
       zipCode: { type: String, default: undefined },
       city: { type: String, default: undefined },
     },
+    // When the user last chose their home city. Posting in the home city is
+    // free, so it cannot be changed again until the cool-down has passed.
+    homeCityChangedAt: { type: Date },
+    // When an admin last sent this user the Trustpilot review link.
+    trustpilotInvitedAt: { type: Date },
+    // Password reset: only a hash of the emailed token is kept.
+    resetTokenHash: { type: String },
+    resetTokenExpires: { type: Date },
+    resetRequestedAt: { type: Date },
     isDelete: { type: Boolean, default: false },
     credit: { type: Number, default: 0 },
     // Referral program. referralCode is this user's own shareable code;

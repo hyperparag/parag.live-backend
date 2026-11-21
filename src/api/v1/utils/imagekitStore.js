@@ -5,7 +5,14 @@
  * uploaded earlier are still on ImageKit and are deleted from there, if
  * ImageKit is still configured.
  */
-const { isR2Key, r2KeyFromUrl, deleteR2Object } = require("./storage");
+const {
+  isR2Key,
+  r2KeyFromUrl,
+  deleteR2Object,
+  isPrivateId,
+  deletePrivate,
+} = require("./storage");
+const { poolFileIdFromUrl, isPoolFileId, deleteFromPool } = require("./storagePool");
 
 function imagekitConfigured() {
   return Boolean(
@@ -25,6 +32,12 @@ function imagekitConfigured() {
  */
 async function resolveFileId(url) {
   if (!url || typeof url !== "string") return null;
+
+  // Private files store their id where a URL would be.
+  if (isPrivateId(url)) return url;
+
+  const poolId = poolFileIdFromUrl(url);
+  if (poolId) return poolId;
 
   const r2Key = r2KeyFromUrl(url);
   if (r2Key) return r2Key;
@@ -48,6 +61,13 @@ async function resolveFileId(url) {
 async function deleteOne(fileId) {
   if (!fileId) return false;
   try {
+    if (isPrivateId(fileId)) {
+      await deletePrivate(fileId);
+      return true;
+    }
+    if (isPoolFileId(fileId)) {
+      return await deleteFromPool(fileId);
+    }
     if (isR2Key(fileId)) {
       await deleteR2Object(fileId);
       return true;

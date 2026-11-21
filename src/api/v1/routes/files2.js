@@ -2,6 +2,9 @@ const router = require("express").Router();
 const multer = require("multer");
 
 const { uploadImage } = require("../utils/storage");
+const verifyToken = require("../middleware/checkLogin");
+const { checkImage, sniffImageType } = require("../utils/imageModeration");
+const { isPrivateConfigured, uploadPrivate } = require("../utils/storage");
 
 const storage = multer.memoryStorage();
 // Clients compress to ~50KB before upload; this is only a backstop against a
@@ -11,11 +14,21 @@ const upload = multer({
   limits: { fileSize: 2 * 1024 * 1024, files: 5 },
 });
 
-router.post("/files", upload.array("images", 5), async (req, res) => {
+// Signed-in users only: uploads use the free storage quota, so anonymous
+// uploads would let anyone fill it.
+router.post("/files", verifyToken, upload.array("images", 5), async (req, res) => {
   try {
     const files = req.files || [];
 
     const uploadedFiles = [];
+
+    // Check every image first, so one bad image means nothing is stored.
+    for (const file of files) {
+      const verdict = await checkImage({ buffer: file.buffer });
+      if (!verdict.ok) {
+        return res.status(422).json({ error: verdict.reason });
+      }
+    }
 
     for (const file of files) {
       // fileId is what delete needs later (an R2 object key, or an ImageKit id).
@@ -39,6 +52,47 @@ router.post("/files", upload.array("images", 5), async (req, res) => {
         .status(413)
         .json({ error: "Image is too large. Maximum size is 2MB." });
     }
+    if (error.code === "STORAGE_FULL") {
+      return res
+        .status(507)
+        .json({ error: "Storage is full right now. Please try again later." });
+    }
+    res.status(500).json({ error: "An error occurred while uploading files." });
+  }
+});
+
+// ID documents. They go to a private bucket and are never given a public URL;
+// only an admin can open them, through a short-lived signed link. The adult
+// image scan is skipped here on purpose (these are ID photos), but the file
+// type is still checked. If no private bucket is configured they fall back to
+// the normal public storage, and a warning is logged.
+router.post("/private", verifyToken, upload.array("images", 2), async (req, res) => {
+  try {
+    const files = req.files || [];
+    for (const file of files) {
+      if (!sniffImageType(file.buffer)) {
+        return res
+          .status(422)
+          .json({ error: "Only JPEG, PNG, WebP or GIF images are allowed." });
+      }
+    }
+    const uploaded = [];
+    for (const file of files) {
+      const args = {
+        buffer: file.buffer,
+        fileName: file.originalname,
+        mimeType: file.mimetype,
+      };
+      if (isPrivateConfigured()) {
+        uploaded.push(await uploadPrivate(args));
+      } else {
+        console.warn("[storage] R2_PRIVATE_BUCKET is not set: ID photos are going to PUBLIC storage");
+        uploaded.push(await uploadImage(args));
+      }
+    }
+    res.json({ urls: uploaded.map((f) => f.url), files: uploaded });
+  } catch (error) {
+    console.error("Error uploading private files:", error);
     res.status(500).json({ error: "An error occurred while uploading files." });
   }
 });
