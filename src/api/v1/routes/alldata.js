@@ -31,7 +31,7 @@ router.get("/", verifyAdmin, async (req, res) => {
       Product.countDocuments({ createdAt: { $gte: startOfToday } }),
       Blogs.countDocuments({}),
       User.countDocuments({}),
-      // Admin accounts can hold Infinity credit, which would make the total
+      // Admin accounts can hold Infinity credit, which would make the toy
       // Infinity (serialised as null); only sum real balances.
       sumOf(User, "credit", { credit: { $gt: -1e15, $lt: 1e15 } }),
       Transactions.countDocuments({ createdAt: { $gte: startOfToday } }),
