@@ -13,18 +13,21 @@ const mongoose = require("mongoose");
 const { ListObjectsV2Command } = require("@aws-sdk/client-s3");
 const { dbConnection } = require("../src/api/v1/config");
 const {
-  loadProviders,
+  getProviders,
   StorageUsage,
   StoredFile,
 } = require("../src/api/v1/utils/storagePool");
 
 async function main() {
-  const providers = loadProviders();
-  if (providers.length === 0) throw new Error("STORAGE_POOL is not set");
-
   await dbConnection();
   if (mongoose.connection.readyState !== 1) {
     throw new Error("Could not connect to the database");
+  }
+  // STORAGE_POOL entries, the R2_* bucket and the providers added in the admin
+  // Storage page (the pool is only in use when at least one exists).
+  const providers = await getProviders();
+  if (providers.length === 0) {
+    throw new Error("No storage pool is set up (STORAGE_POOL or an admin-added provider)");
   }
 
   for (const provider of providers) {

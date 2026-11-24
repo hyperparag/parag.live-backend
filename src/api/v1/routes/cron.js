@@ -1,4 +1,4 @@
-const { Product, Ads, Blogs } = require("../models");
+const { Product, Ads } = require("../models");
 const { resolveFileId, deleteOne } = require("../utils/imagekitStore");
 const { ensureHeadroom } = require("../utils/fifoEviction");
 
@@ -79,20 +79,17 @@ router.get("/", async (req, res) => {
       { timestamps: false }
     );
 
-    // Hard-delete ads and blog posts older than 1 year, releasing their images
-    // first -- this used to orphan every asset it deleted.
+    // Hard-delete old-model ads older than 1 year, releasing their images
+    // first -- this used to orphan every asset it deleted. Blog posts are kept:
+    // they are indexed pages, and the owner asked for them never to be
+    // auto-deleted (2026-11-24).
     const staleAds = await Ads.find({ createdAt: { $lte: oneYearAgo } })
-      .select("image")
-      .lean();
-    const staleBlogs = await Blogs.find({ createdAt: { $lte: oneYearAgo } })
       .select("image")
       .lean();
 
     await purgeImages(staleAds);
-    await purgeImages(staleBlogs);
 
     await Ads.deleteMany({ createdAt: { $lte: oneYearAgo } });
-    await Blogs.deleteMany({ createdAt: { $lte: oneYearAgo } });
 
     // If the free storage pool is nearly full, delete the oldest ads (FIFO).
     const eviction = await ensureHeadroom();
@@ -105,7 +102,6 @@ router.get("/", async (req, res) => {
       premiumFlagsCleared: unflagged.modifiedCount ?? 0,
       schedulesSettled: published.modifiedCount ?? 0,
       adsDeleted: staleAds.length,
-      blogsDeleted: staleBlogs.length,
     });
   } catch (err) {
     console.error("cron error:", err);

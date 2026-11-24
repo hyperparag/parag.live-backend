@@ -36,7 +36,7 @@ async function resolveFileId(url) {
   // Private files store their id where a URL would be.
   if (isPrivateId(url)) return url;
 
-  const poolId = poolFileIdFromUrl(url);
+  const poolId = await poolFileIdFromUrl(url);
   if (poolId) return poolId;
 
   const r2Key = r2KeyFromUrl(url);

@@ -18,6 +18,7 @@ const {
   PutObjectCommand,
   DeleteObjectCommand,
   GetObjectCommand,
+  ListObjectsV2Command,
 } = require("@aws-sdk/client-s3");
 
 const KEY_PREFIX = "uploads/";
@@ -75,7 +76,7 @@ async function uploadImage({ buffer, fileName, mimeType }) {
   // The free storage pool, when STORAGE_POOL is set. When every provider is
   // full, the oldest ads are deleted to make room (FIFO).
   const pool = require("./storagePool");
-  if (pool.isPoolConfigured()) {
+  if (await pool.isPoolConfigured()) {
     const { evictOldest } = require("./fifoEviction");
     return pool.uploadToPool({
       buffer,
@@ -202,7 +203,39 @@ async function deleteR2Object(key) {
   await client.send(new DeleteObjectCommand({ Bucket: cfg.bucket, Key: key }));
 }
 
+/**
+ * How much is stored in an R2 bucket, found by listing it (R2 has no usage
+ * call over the S3 API). Stops after `maxPages` pages (1,000 files each) or
+ * `maxMs` and reports `partial: true`, so a huge bucket cannot time out the
+ * admin page. Only used by the admin storage page.
+ * @returns {Promise<{bytes: number, files: number, partial: boolean}>}
+ */
+async function measureR2Bucket(bucket, prefix = "", { maxPages = 30, maxMs = 6000 } = {}) {
+  const { client } = getR2();
+  const started = Date.now();
+  let bytes = 0;
+  let files = 0;
+  let pages = 0;
+  let token;
+  do {
+    const page = await client.send(
+      new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix, ContinuationToken: token })
+    );
+    for (const object of page.Contents || []) {
+      bytes += object.Size || 0;
+      files += 1;
+    }
+    pages += 1;
+    token = page.IsTruncated ? page.NextContinuationToken : undefined;
+    if (token && (pages >= maxPages || Date.now() - started > maxMs)) {
+      return { bytes, files, partial: true };
+    }
+  } while (token);
+  return { bytes, files, partial: false };
+}
+
 module.exports = {
+  measureR2Bucket,
   isPrivateConfigured,
   isPrivateId,
   uploadPrivate,

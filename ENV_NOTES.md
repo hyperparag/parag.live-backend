@@ -11,6 +11,8 @@ is missing; the "required" ones are needed for the feature to work.
 | `JWT_SECRET` | Backend | Already set. Change it to log everyone out. |
 | `REQUIRE_ID_VERIFICATION` | Backend, optional | `false` turns the "verify your ID before posting" rule off. Default: on. |
 | `STORAGE_POOL` | Backend, optional | JSON list of free S3-compatible storage providers (see `utils/storagePool.js`). Turns on multi-provider storage and oldest-first deletion. Run `node scripts/syncStorageUsage.js` once after setting it. |
+| `STORAGE_SECRET_KEY` | Backend, **recommended** | Any long random text. Encrypts the Cloudflare R2 keys that are added in the admin **Storage** page (they are saved in the database). If unset, `JWT_SECRET` is used instead, but then changing `JWT_SECRET` makes the saved keys unreadable and they must be entered again. Set this once and never change it. |
+| `R2_QUOTA_BYTES` | Backend, optional | Size of your R2 plan in bytes, for the percentage on the admin **Storage** page. Default 10 GB (the free plan). Not used when `STORAGE_POOL` is set (each provider has its own `quotaBytes`). |
 | `SIGHTENGINE_USER`, `SIGHTENGINE_SECRET` | Backend, optional | Adult-image detection (free plan, 2,000 checks/month). Without them adult images are not detected. |
 | `IMAGE_MODERATION_REQUIRED` | Backend, optional | `true` refuses all uploads when the image checker is missing or down. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | Backend, optional | Sending email (Trustpilot link). |
