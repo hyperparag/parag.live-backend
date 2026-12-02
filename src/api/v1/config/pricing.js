@@ -9,9 +9,9 @@ module.exports = {
   // premiumDay (hours) -> cost in credits. 7d / 14d / 30d.
   PREMIUM_COST: { 168: 7, 336: 10, 720: 15 },
 
-  // Credits per city outside the poster's own (home) city. Posting in the home
-  // city is free.
-  OTHER_CITY_RATE: 0.05,
+  // Credits per city on an ad that covers two or more cities. An ad in any one
+  // single city is free.
+  MULTI_CITY_RATE: 0.05,
 
   // Reward when someone you referred signs up and gets their ID verified. It
   // depends on how many verified referrals you already have: small amounts, but

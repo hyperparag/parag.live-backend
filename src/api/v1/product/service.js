@@ -30,7 +30,7 @@ const {
 const moment = require("moment/moment");
 const { reviewAd, contentHash, describeReasons } = require("../utils/moderation");
 const { sanitizeHtml, hasUnsafeHtml } = require("../utils/sanitizeHtml");
-const { PREMIUM_COST, OTHER_CITY_RATE } = require("../config/pricing");
+const { PREMIUM_COST, MULTI_CITY_RATE } = require("../config/pricing");
 const { CATEGORIES, isValidCategory } = require("../utils/categories");
 const { deleteProductImages } = require("../utils/productImages");
 
@@ -40,9 +40,6 @@ const STAFF_ROLES = ["admin", "superAdmin"];
 // Set REQUIRE_ID_VERIFICATION=false in the environment to switch it off.
 const idVerificationRequired = () =>
   String(process.env.REQUIRE_ID_VERIFICATION).toLowerCase() !== "false";
-
-const normalizeCity = (value) =>
-  typeof value === "string" ? value.trim().toLowerCase() : "";
 
 /**
  * Scheduled posts: an ad with a future publishAt stays hidden from every public
@@ -62,13 +59,13 @@ exports.publishedGate = publishedGate;
  * Credits owed for an ad, derived from the stored ad rather than from the
  * client. Used by both posting and reposting so the two can never disagree.
  */
-const feeForAd = (ad = {}, homeCity) => {
+const feeForAd = (ad = {}) => {
   const boost = PREMIUM_COST[ad.premiumDay] ?? 0;
-  const cities = Array.isArray(ad.cities) ? ad.cities : [];
-  // Posting in the poster's own city is free. Every other city costs credits.
-  const home = normalizeCity(homeCity);
-  const otherCities = cities.filter((c) => normalizeCity(c) !== home).length;
-  return Math.round((boost + otherCities * OTHER_CITY_RATE) * 100) / 100;
+  const cityCount = Array.isArray(ad.cities) ? ad.cities.length : 0;
+  // Posting in any one single city is free. An ad covering two or more cities
+  // costs credits for each of them.
+  const cityFee = cityCount > 1 ? cityCount * MULTI_CITY_RATE : 0;
+  return Math.round((boost + cityFee) * 100) / 100;
 };
 exports.feeForAd = feeForAd;
 
@@ -532,7 +529,7 @@ exports.addProductService = async ({ body, authUserId }) => {
     }
 
     const poster = await User.findById(posterId)
-      .select("role address.city")
+      .select("role")
       .lean()
       .exec();
     if (!poster) {
@@ -561,10 +558,7 @@ exports.addProductService = async ({ body, authUserId }) => {
     const premiumDay = Number(data.premiumDay) || 0;
     data.premiumDay = premiumDay;
 
-    const fee = feeForAd(
-      { premiumDay, cities: data.cities },
-      poster.address && poster.address.city,
-    );
+    const fee = feeForAd({ premiumDay, cities: data.cities });
     const { ok } = await chargeUser(posterId, fee);
     if (!ok) {
       response.code = 402;
@@ -1621,11 +1615,7 @@ exports.repostProductService = async ({ id, authUserId }) => {
       return response;
     }
 
-    const poster = await User.findById(authUserId)
-      .select("address.city")
-      .lean()
-      .exec();
-    const fee = feeForAd(product, poster && poster.address && poster.address.city);
+    const fee = feeForAd(product);
     const { ok, user } = await chargeUser(authUserId, fee);
     if (!ok) {
       response.code = 402;
@@ -1750,10 +1740,10 @@ exports.getRepostQuoteService = async ({ id, authUserId }) => {
     }
 
     const user = await User.findById(authUserId)
-      .select("credit address.city")
+      .select("credit")
       .lean()
       .exec();
-    const fee = feeForAd(product, user && user.address && user.address.city);
+    const fee = feeForAd(product);
 
     response.data = {
       fee,

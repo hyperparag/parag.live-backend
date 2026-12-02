@@ -58,10 +58,10 @@ router.post("/referral/convert", verifyToken, async (req, res) => {
 router.post("/bonus", verifyAdmin, giveBonus);
 router.get("/", verifyAdmin, getUsersService);
 
-// The signed-in user sets their own home city. Ads in the home city are free;
-// ads in any other city cost credits. A user who already has a home city can
-// change it only once every HOME_CITY_COOLDOWN_DAYS days (admins can always
-// change it through /address/:id).
+// The signed-in user sets their own city for their profile (it does not change
+// what an ad costs). A user who already has one can change it only once every
+// HOME_CITY_COOLDOWN_DAYS days (admins can always change it through
+// /address/:id).
 const HOME_CITY_COOLDOWN_DAYS = 30;
 router.patch("/home-city", verifyToken, async (req, res) => {
   try {
@@ -88,7 +88,7 @@ router.patch("/home-city", verifyToken, async (req, res) => {
     if (hasCity && changedAt && Date.now() < nextChange) {
       return res.status(403).json({
         status: "failed",
-        message: `You can change your home city again on ${new Date(
+        message: `You can change your city again on ${new Date(
           nextChange,
         ).toDateString()}.`,
       });
