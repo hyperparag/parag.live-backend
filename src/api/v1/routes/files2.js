@@ -7,16 +7,31 @@ const { checkImage, sniffImageType } = require("../utils/imageModeration");
 const { isPrivateConfigured, uploadPrivate } = require("../utils/storage");
 
 const storage = multer.memoryStorage();
-// Clients compress to ~50KB before upload; this is only a backstop against a
-// bypassed client. There was no byte limit at all before.
+// Photos are compressed to ~50KB by the browser before upload, but GIFs are
+// sent as they are (compressing one drops its animation), so ad banners need
+// room. Note that Vercel refuses any request body over 4.5MB before it gets
+// here, so on Vercel the real ceiling is a little under 4.5MB.
+const MAX_FILE_MB = 5;
 const upload = multer({
   storage: storage,
-  limits: { fileSize: 2 * 1024 * 1024, files: 5 },
+  limits: { fileSize: MAX_FILE_MB * 1024 * 1024, files: 5 },
 });
+
+// multer reports a too-large file to Express's error handler, which answered
+// with a bare 500, so the route's own "too large" message was never sent.
+const acceptImages = (max) => (req, res, next) =>
+  upload.array("images", max)(req, res, (error) => {
+    if (error && error.code === "LIMIT_FILE_SIZE") {
+      return res
+        .status(413)
+        .json({ error: `Image is too large. Maximum size is ${MAX_FILE_MB}MB.` });
+    }
+    next(error);
+  });
 
 // Signed-in users only: uploads use the free storage quota, so anonymous
 // uploads would let anyone fill it.
-router.post("/files", verifyToken, upload.array("images", 5), async (req, res) => {
+router.post("/files", verifyToken, acceptImages(5), async (req, res) => {
   try {
     const files = req.files || [];
 
@@ -47,11 +62,6 @@ router.post("/files", verifyToken, upload.array("images", 5), async (req, res) =
     });
   } catch (error) {
     console.error("Error uploading files:", error);
-    if (error.code === "LIMIT_FILE_SIZE") {
-      return res
-        .status(413)
-        .json({ error: "Image is too large. Maximum size is 2MB." });
-    }
     if (error.code === "STORAGE_FULL") {
       return res
         .status(507)
@@ -66,7 +76,7 @@ router.post("/files", verifyToken, upload.array("images", 5), async (req, res) =
 // image scan is skipped here on purpose (these are ID photos), but the file
 // type is still checked. If no private bucket is configured they fall back to
 // the normal public storage, and a warning is logged.
-router.post("/private", verifyToken, upload.array("images", 2), async (req, res) => {
+router.post("/private", verifyToken, acceptImages(2), async (req, res) => {
   try {
     const files = req.files || [];
     for (const file of files) {
